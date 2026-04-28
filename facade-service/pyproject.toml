@@ -1,0 +1,14 @@
+[tool.poetry]
+name = "facade-service"
+version = "0.1.0"
+description = "Banking microservices - facade service (gateway)"
+
+[tool.poetry.dependencies]
+python = "^3.12"
+fastapi = "^0.115"
+uvicorn = { version = "^0.34", extras = ["standard"] }
+httpx = "^0.28"
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
