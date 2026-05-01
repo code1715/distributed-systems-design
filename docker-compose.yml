@@ -5,10 +5,40 @@ x-logging-common: &logging-common
     - hz1
     - hz2
     - hz3
+    - config-server
   networks:
     - banking
 
 services:
+  config-server:
+    build: ./config-server
+    container_name: config-server
+    hostname: config-server
+    env_file: .env
+    ports:
+      - "8085:8085"
+    networks:
+      - banking
+
+  kafka:
+    image: apache/kafka:4.0.2
+    container_name: kafka
+    hostname: kafka
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    ports:
+      - "9092:9092"
+    networks:
+      - banking
+
   hz1:
     image: hazelcast/hazelcast:5.4.0
     container_name: hz1
@@ -46,6 +76,8 @@ services:
     image: postgres:16-alpine
     container_name: postgres
     env_file: .env
+    ports:
+      - "5432:5432"
     volumes:
       - ./counter-service/init.sql:/docker-entrypoint-initdb.d/init.sql
     networks:
@@ -75,17 +107,21 @@ services:
   counter-service:
     build: ./counter-service
     container_name: counter-service
+    hostname: counter-service
     env_file: .env
     ports:
       - "8082:8082"
     depends_on:
       - postgres
+      - kafka
+      - config-server
     networks:
       - banking
 
   facade-service:
     build: ./facade-service
     container_name: facade-service
+    hostname: facade-service
     env_file: .env
     ports:
       - "8080:8080"
@@ -94,6 +130,8 @@ services:
       - logging-service-2
       - logging-service-3
       - counter-service
+      - kafka
+      - config-server
     networks:
       - banking
 

@@ -1,37 +1,26 @@
-"""Counter Service - maintains per-user balances in PostgreSQL."""
+"""Counter Service - consumes from Kafka, persists balances to PostgreSQL."""
 
+import asyncio
+import json
 import os
+import re
+import socket
 from contextlib import asynccontextmanager
 
+import httpx
 import psycopg2.pool
 import uvicorn
-from fastapi import FastAPI, status
-from pydantic import BaseModel
+from aiokafka import AIOKafkaConsumer
+from fastapi import FastAPI
+
+KAFKA_BOOTSTRAP = os.environ["KAFKA_BOOTSTRAP"]
+KAFKA_TOPIC = os.environ["KAFKA_TOPIC"]
+CONFIG_SERVER_URL = os.environ["CONFIG_SERVER_URL"]
 
 pool: psycopg2.pool.SimpleConnectionPool | None = None
 
 
-@asynccontextmanager
-async def lifespan(application: FastAPI):
-    global pool
-    pool = psycopg2.pool.SimpleConnectionPool(1, 10, os.environ["POSTGRES_DSN"])
-    print("[COUNTER] Connected to PostgreSQL")
-    yield
-    pool.closeall()
-
-
-app = FastAPI(title="Counter Service", lifespan=lifespan)
-
-
-class Transaction(BaseModel):
-    transaction_id: str
-    user_id: str
-    amount: float
-    timestamp: str
-
-
-@app.post("/transaction", status_code=status.HTTP_200_OK)
-def process_transaction(txn: Transaction):
+def apply_balance(user_id: str, amount: float) -> float:
     conn = pool.getconn()
     try:
         with conn.cursor() as cur:
@@ -42,14 +31,62 @@ def process_transaction(txn: Transaction):
                 DO UPDATE SET balance = balances.balance + EXCLUDED.balance
                 RETURNING balance
                 """,
-                (txn.user_id, txn.amount),
+                (user_id, amount),
             )
             new_balance = float(cur.fetchone()[0])
             conn.commit()
     finally:
         pool.putconn(conn)
-    print(f"[COUNTER] user={txn.user_id}, amount={txn.amount:+.2f}, balance={new_balance:.2f}")
-    return {"user_id": txn.user_id, "balance": new_balance}
+    return new_balance
+
+
+async def consume_transactions():
+    consumer = AIOKafkaConsumer(
+        KAFKA_TOPIC,
+        bootstrap_servers=KAFKA_BOOTSTRAP,
+        group_id="counter-service-group",
+        auto_offset_reset="earliest",
+        value_deserializer=lambda m: json.loads(m.decode()),
+    )
+    for attempt in range(15):
+        try:
+            await consumer.start()
+            print("[COUNTER] Kafka consumer started")
+            break
+        except Exception as e:
+            if attempt == 14:
+                raise
+            print(f"[COUNTER] Kafka not ready, retry {attempt + 1}/15 in 3s... ({e})")
+            await asyncio.sleep(3)
+    try:
+        async for msg in consumer:
+            txn = msg.value
+            new_balance = apply_balance(txn["user_id"], txn["amount"])
+            print(f"[COUNTER] user={txn['user_id']}, amount={txn['amount']:+.2f}, balance={new_balance:.2f}")
+    finally:
+        await consumer.stop()
+
+
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    global pool
+    pool = psycopg2.pool.SimpleConnectionPool(1, 10, os.environ["POSTGRES_DSN"])
+    print("[COUNTER] Connected to PostgreSQL")
+
+    # Register self with config-server
+    name = re.sub(r"-\d+$", "", socket.gethostname())
+    url = f"http://{socket.gethostname()}:8082"
+    async with httpx.AsyncClient() as client:
+        await client.post(f"{CONFIG_SERVER_URL}/register", json={"name": name, "url": url}, timeout=5.0)
+    print(f"[COUNTER] Registered as '{name}' @ {url}")
+
+    task = asyncio.create_task(consume_transactions())
+    yield
+    task.cancel()
+    pool.closeall()
+
+
+app = FastAPI(title="Counter Service", lifespan=lifespan)
 
 
 @app.get("/balance/{user_id}")
@@ -61,7 +98,7 @@ def get_balance(user_id: str):
             row = cur.fetchone()
     finally:
         pool.putconn(conn)
-    return {"user_id": user_id, "balance": float(row[0]) if row else 0.0}
+    return {"user_id": user_id, "balance": float(row[0]) if row else None}
 
 
 @app.get("/balances")
