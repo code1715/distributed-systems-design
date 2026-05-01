@@ -1,19 +1,24 @@
 """Facade Service - gateway that routes requests to logging and counter services."""
 
+import os
+import random
 import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
 
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 import uvicorn
 
 
-LOGGING_SERVICE_URL = "http://logging-service:8081"
-COUNTER_SERVICE_URL = "http://counter-service:8082"
+LOGGING_URLS = os.environ.get(
+    "LOGGING_URLS",
+    "http://logging-service-1:8081,http://logging-service-2:8081,http://logging-service-3:8081",
+).split(",")
+COUNTER_SERVICE_URL = os.environ.get("COUNTER_SERVICE_URL", "http://counter-service:8082")
 
 # Accumulated timing (seconds)
 timing_lock = threading.Lock()
@@ -22,6 +27,20 @@ counter_time_total: float = 0.0
 
 # Shared async HTTP client
 http_client: httpx.AsyncClient | None = None
+
+
+async def call_logging(path: str, method: str = "GET", json=None) -> httpx.Response:
+    """Randomly pick a logging-service instance; fall back to the next on failure."""
+    urls = LOGGING_URLS.copy()
+    random.shuffle(urls)
+    for url in urls:
+        try:
+            if method == "POST":
+                return await http_client.post(f"{url}{path}", json=json, timeout=5.0)
+            return await http_client.get(f"{url}{path}", timeout=5.0)
+        except (httpx.ConnectError, httpx.TimeoutException):
+            continue
+    raise HTTPException(status_code=503, detail="All logging services unavailable")
 
 
 @asynccontextmanager
@@ -55,9 +74,9 @@ async def create_transaction(req: TransactionRequest):
         "timestamp": timestamp,
     }
 
-    # Send to logging-service
+    # Send to logging-service (random instance, with fallback)
     t0 = time.time()
-    await http_client.post(f"{LOGGING_SERVICE_URL}/transaction", json=payload)
+    await call_logging("/transaction", method="POST", json=payload)
     log_elapsed = time.time() - t0
 
     # Send to counter-service
@@ -84,9 +103,9 @@ async def get_user(user_id: str):
     balance_resp = await http_client.get(f"{COUNTER_SERVICE_URL}/balance/{user_id}")
     counter_elapsed = time.time() - t0
 
-    # Get transactions from logging-service
+    # Get transactions from logging-service (random instance, with fallback)
     t0 = time.time()
-    txn_resp = await http_client.get(f"{LOGGING_SERVICE_URL}/transactions/{user_id}")
+    txn_resp = await call_logging(f"/transactions/{user_id}")
     log_elapsed = time.time() - t0
 
     with timing_lock:

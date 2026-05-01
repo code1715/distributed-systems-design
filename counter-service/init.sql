@@ -1,0 +1,4 @@
+CREATE TABLE IF NOT EXISTS balances (
+    user_id VARCHAR(255) PRIMARY KEY,
+    balance DECIMAL(15, 2) NOT NULL DEFAULT 0.00
+);

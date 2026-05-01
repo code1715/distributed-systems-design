@@ -1,18 +1,26 @@
-"""Counter Service - maintains per-user balances in memory."""
+"""Counter Service - maintains per-user balances in PostgreSQL."""
 
-import threading
+import os
+from contextlib import asynccontextmanager
 
+import psycopg2.pool
+import uvicorn
 from fastapi import FastAPI, status
 from pydantic import BaseModel
 
-import uvicorn
+pool: psycopg2.pool.SimpleConnectionPool | None = None
 
 
-app = FastAPI(title="Counter Service")
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    global pool
+    pool = psycopg2.pool.SimpleConnectionPool(1, 10, os.environ["POSTGRES_DSN"])
+    print("[COUNTER] Connected to PostgreSQL")
+    yield
+    pool.closeall()
 
-# In-memory storage: user_id -> balance
-balances: dict[str, float] = {}
-lock = threading.Lock()
+
+app = FastAPI(title="Counter Service", lifespan=lifespan)
 
 
 class Transaction(BaseModel):
@@ -24,25 +32,48 @@ class Transaction(BaseModel):
 
 @app.post("/transaction", status_code=status.HTTP_200_OK)
 def process_transaction(txn: Transaction):
-    with lock:
-        current = balances.get(txn.user_id, 0.0)
-        balances[txn.user_id] = current + txn.amount
-        new_balance = balances[txn.user_id]
+    conn = pool.getconn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO balances (user_id, balance) VALUES (%s, %s)
+                ON CONFLICT (user_id)
+                DO UPDATE SET balance = balances.balance + EXCLUDED.balance
+                RETURNING balance
+                """,
+                (txn.user_id, txn.amount),
+            )
+            new_balance = float(cur.fetchone()[0])
+            conn.commit()
+    finally:
+        pool.putconn(conn)
     print(f"[COUNTER] user={txn.user_id}, amount={txn.amount:+.2f}, balance={new_balance:.2f}")
     return {"user_id": txn.user_id, "balance": new_balance}
 
 
 @app.get("/balance/{user_id}")
 def get_balance(user_id: str):
-    with lock:
-        balance = balances.get(user_id, 0.0)
-    return {"user_id": user_id, "balance": balance}
+    conn = pool.getconn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT balance FROM balances WHERE user_id = %s", (user_id,))
+            row = cur.fetchone()
+    finally:
+        pool.putconn(conn)
+    return {"user_id": user_id, "balance": float(row[0]) if row else 0.0}
 
 
 @app.get("/balances")
 def get_all_balances():
-    with lock:
-        return {"balances": dict(balances)}
+    conn = pool.getconn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT user_id, balance FROM balances")
+            rows = cur.fetchall()
+    finally:
+        pool.putconn(conn)
+    return {"balances": {r[0]: float(r[1]) for r in rows}}
 
 
 if __name__ == "__main__":

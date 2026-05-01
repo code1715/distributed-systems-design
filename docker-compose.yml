@@ -1,24 +1,98 @@
+x-logging-common: &logging-common
+  build: ./logging-service
+  env_file: .env
+  depends_on:
+    - hz1
+    - hz2
+    - hz3
+  networks:
+    - banking
+
 services:
-  logging-service:
-    build: ./logging-service
-    ports:
-      - "8081:8081"
+  hz1:
+    image: hazelcast/hazelcast:5.4.0
+    container_name: hz1
+    hostname: hz1
+    environment:
+      - JAVA_OPTS=-Dhazelcast.config=/opt/hazelcast/config_ext/hazelcast.xml
+    volumes:
+      - ./hazelcast.xml:/opt/hazelcast/config_ext/hazelcast.xml
     networks:
       - banking
 
+  hz2:
+    image: hazelcast/hazelcast:5.4.0
+    container_name: hz2
+    hostname: hz2
+    environment:
+      - JAVA_OPTS=-Dhazelcast.config=/opt/hazelcast/config_ext/hazelcast.xml
+    volumes:
+      - ./hazelcast.xml:/opt/hazelcast/config_ext/hazelcast.xml
+    networks:
+      - banking
+
+  hz3:
+    image: hazelcast/hazelcast:5.4.0
+    container_name: hz3
+    hostname: hz3
+    environment:
+      - JAVA_OPTS=-Dhazelcast.config=/opt/hazelcast/config_ext/hazelcast.xml
+    volumes:
+      - ./hazelcast.xml:/opt/hazelcast/config_ext/hazelcast.xml
+    networks:
+      - banking
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: postgres
+    env_file: .env
+    volumes:
+      - ./counter-service/init.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - banking
+
+  logging-service-1:
+    <<: *logging-common
+    container_name: logging-service-1
+    hostname: logging-service-1
+    ports:
+      - "8081:8081"
+
+  logging-service-2:
+    <<: *logging-common
+    container_name: logging-service-2
+    hostname: logging-service-2
+    ports:
+      - "8083:8081"
+
+  logging-service-3:
+    <<: *logging-common
+    container_name: logging-service-3
+    hostname: logging-service-3
+    ports:
+      - "8084:8081"
+
   counter-service:
     build: ./counter-service
+    container_name: counter-service
+    env_file: .env
     ports:
       - "8082:8082"
+    depends_on:
+      - postgres
     networks:
       - banking
 
   facade-service:
     build: ./facade-service
+    container_name: facade-service
+    env_file: .env
     ports:
       - "8080:8080"
     depends_on:
-      - logging-service
+      - logging-service-1
+      - logging-service-2
+      - logging-service-3
       - counter-service
     networks:
       - banking
