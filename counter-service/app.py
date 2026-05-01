@@ -3,11 +3,8 @@
 import asyncio
 import json
 import os
-import re
-import socket
 from contextlib import asynccontextmanager
 
-import httpx
 import psycopg2.pool
 import uvicorn
 from aiokafka import AIOKafkaConsumer
@@ -15,7 +12,6 @@ from fastapi import FastAPI
 
 KAFKA_BOOTSTRAP = os.environ["KAFKA_BOOTSTRAP"]
 KAFKA_TOPIC = os.environ["KAFKA_TOPIC"]
-CONFIG_SERVER_URL = os.environ["CONFIG_SERVER_URL"]
 
 pool: psycopg2.pool.SimpleConnectionPool | None = None
 
@@ -48,15 +44,15 @@ async def consume_transactions():
         auto_offset_reset="earliest",
         value_deserializer=lambda m: json.loads(m.decode()),
     )
-    for attempt in range(15):
+    for attempt in range(30):
         try:
             await consumer.start()
             print("[COUNTER] Kafka consumer started")
             break
         except Exception as e:
-            if attempt == 14:
+            if attempt == 29:
                 raise
-            print(f"[COUNTER] Kafka not ready, retry {attempt + 1}/15 in 3s... ({e})")
+            print(f"[COUNTER] Kafka not ready, retry {attempt + 1}/30 in 3s... ({e})")
             await asyncio.sleep(3)
     try:
         async for msg in consumer:
@@ -70,15 +66,16 @@ async def consume_transactions():
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     global pool
-    pool = psycopg2.pool.SimpleConnectionPool(1, 10, os.environ["POSTGRES_DSN"])
-    print("[COUNTER] Connected to PostgreSQL")
-
-    # Register self with config-server
-    name = re.sub(r"-\d+$", "", socket.gethostname())
-    url = f"http://{socket.gethostname()}:8082"
-    async with httpx.AsyncClient() as client:
-        await client.post(f"{CONFIG_SERVER_URL}/register", json={"name": name, "url": url}, timeout=5.0)
-    print(f"[COUNTER] Registered as '{name}' @ {url}")
+    for attempt in range(15):
+        try:
+            pool = psycopg2.pool.SimpleConnectionPool(1, 10, os.environ["POSTGRES_DSN"])
+            print("[COUNTER] Connected to PostgreSQL")
+            break
+        except Exception as e:
+            if attempt == 14:
+                raise
+            print(f"[COUNTER] PostgreSQL not ready, retry {attempt + 1}/15 in 3s... ({e})")
+            await asyncio.sleep(3)
 
     task = asyncio.create_task(consume_transactions())
     yield

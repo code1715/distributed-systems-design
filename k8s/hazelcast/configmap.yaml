@@ -1,0 +1,25 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hazelcast-config
+  namespace: banking
+data:
+  hazelcast.xml: |
+    <?xml version="1.0" encoding="UTF-8"?>
+    <hazelcast xmlns="http://www.hazelcast.com/schema/config"
+               xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+               xsi:schemaLocation="http://www.hazelcast.com/schema/config
+               https://hazelcast.com/schema/hazelcast-config-5.4.xsd">
+      <cluster-name>banking-cluster</cluster-name>
+      <network>
+        <port auto-increment="false">5701</port>
+        <join>
+          <multicast enabled="false"/>
+          <tcp-ip enabled="true">
+            <member>hazelcast-0.hazelcast.banking.svc.cluster.local</member>
+            <member>hazelcast-1.hazelcast.banking.svc.cluster.local</member>
+            <member>hazelcast-2.hazelcast.banking.svc.cluster.local</member>
+          </tcp-ip>
+        </join>
+      </network>
+    </hazelcast>

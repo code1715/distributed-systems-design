@@ -1,0 +1,31 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: hazelcast
+  namespace: banking
+spec:
+  serviceName: hazelcast
+  replicas: 3
+  selector:
+    matchLabels:
+      app: hazelcast
+  template:
+    metadata:
+      labels:
+        app: hazelcast
+    spec:
+      containers:
+        - name: hazelcast
+          image: hazelcast/hazelcast:5.4.0
+          env:
+            - name: JAVA_OPTS
+              value: "-Dhazelcast.config=/opt/hazelcast/config_ext/hazelcast.xml -Xmx256m -Xms128m"
+          ports:
+            - containerPort: 5701
+          volumeMounts:
+            - name: hazelcast-config
+              mountPath: /opt/hazelcast/config_ext
+      volumes:
+        - name: hazelcast-config
+          configMap:
+            name: hazelcast-config

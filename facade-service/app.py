@@ -1,10 +1,9 @@
-"""Facade Service - Kafka producer + config-server URL discovery."""
+"""Facade Service - Kafka producer + K8s headless DNS discovery."""
 
 import asyncio
 import json
 import os
 import random
-import re
 import socket
 import threading
 import time
@@ -18,7 +17,6 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 
-CONFIG_SERVER_URL = os.environ["CONFIG_SERVER_URL"]
 KAFKA_BOOTSTRAP = os.environ["KAFKA_BOOTSTRAP"]
 KAFKA_TOPIC = os.environ["KAFKA_TOPIC"]
 
@@ -30,16 +28,33 @@ http_client: httpx.AsyncClient | None = None
 producer: AIOKafkaProducer | None = None
 
 
-async def get_urls(service_name: str) -> list[str]:
-    resp = await http_client.get(f"{CONFIG_SERVER_URL}/services/{service_name}", timeout=3.0)
-    return resp.json().get("urls", [])
+def _resolve_ips(hostname: str, port: int) -> list[str]:
+    """Resolve all pod IPs for a K8s headless service via DNS."""
+    try:
+        results = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+        seen = set()
+        urls = []
+        for r in results:
+            ip = r[4][0]
+            if ip not in seen:
+                seen.add(ip)
+                urls.append(f"http://{ip}:{port}")
+        return urls
+    except socket.gaierror:
+        return []
+
+
+async def _resolve_ips_async(hostname: str, port: int) -> list[str]:
+    """Run blocking DNS lookup in thread pool to avoid blocking asyncio event loop."""
+    loop = asyncio.get_event_loop()
+    return await loop.run_in_executor(None, _resolve_ips, hostname, port)
 
 
 async def call_logging(path: str, method: str = "GET", json=None) -> httpx.Response:
-    """Pick a random logging-service instance from config-server; fall back on failure."""
-    urls = await get_urls("logging-service")
+    """Pick a random logging-service pod IP from K8s headless DNS; fall back on failure."""
+    urls = await _resolve_ips_async("logging-service", 8081)
     if not urls:
-        raise HTTPException(status_code=503, detail="No logging-service instances registered")
+        raise HTTPException(status_code=503, detail="No logging-service pods available")
     random.shuffle(urls)
     for url in urls:
         try:
@@ -48,12 +63,12 @@ async def call_logging(path: str, method: str = "GET", json=None) -> httpx.Respo
             return await http_client.get(f"{url}{path}", timeout=5.0)
         except (httpx.ConnectError, httpx.TimeoutException):
             continue
-    raise HTTPException(status_code=503, detail="All logging services unavailable")
+    raise HTTPException(status_code=503, detail="All logging-service pods unavailable")
 
 
 async def call_counter(path: str) -> httpx.Response | None:
-    """Returns None if counter-service is unreachable (accumulating in Kafka queue)."""
-    urls = await get_urls("counter-service")
+    """Returns None if counter-service is unreachable."""
+    urls = await _resolve_ips_async("counter-service", 8082)
     if not urls:
         return None
     url = random.choice(urls)
@@ -71,22 +86,16 @@ async def lifespan(application: FastAPI):
         bootstrap_servers=KAFKA_BOOTSTRAP,
         value_serializer=lambda v: json.dumps(v).encode(),
     )
-    for attempt in range(15):
+    for attempt in range(30):
         try:
             await producer.start()
             print("[FACADE] Kafka producer connected")
             break
         except Exception as e:
-            if attempt == 14:
+            if attempt == 29:
                 raise
-            print(f"[FACADE] Kafka not ready, retry {attempt + 1}/15 in 3s... ({e})")
+            print(f"[FACADE] Kafka not ready, retry {attempt + 1}/30 in 3s... ({e})")
             await asyncio.sleep(3)
-
-    # Register self with config-server
-    name = re.sub(r"-\d+$", "", socket.gethostname())
-    url = f"http://{socket.gethostname()}:8080"
-    await http_client.post(f"{CONFIG_SERVER_URL}/register", json={"name": name, "url": url}, timeout=5.0)
-    print(f"[FACADE] Registered as '{name}' @ {url}")
 
     yield
     await producer.stop()
@@ -117,7 +126,7 @@ async def create_transaction(req: TransactionRequest):
     # Publish to Kafka — async, no wait for counter-service
     await producer.send(KAFKA_TOPIC, value=payload)
 
-    # HTTP POST to logging-service — sync, random instance via config-server
+    # HTTP POST to logging-service — sync, random pod via K8s DNS
     t0 = time.time()
     await call_logging("/transaction", method="POST", json=payload)
     log_elapsed = time.time() - t0

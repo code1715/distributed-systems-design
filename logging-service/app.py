@@ -1,19 +1,16 @@
 """Logging Service - stores transactions in Hazelcast Distributed Map."""
 
 import os
-import re
 import socket
 from contextlib import asynccontextmanager
 
 import hazelcast
-import httpx
 import uvicorn
 from fastapi import FastAPI, status
 from pydantic import BaseModel
 
 INSTANCE_ID = socket.gethostname()
 HZ_MEMBERS = os.environ["HZ_MEMBERS"].split(",")
-CONFIG_SERVER_URL = os.environ["CONFIG_SERVER_URL"]
 
 hz_client: hazelcast.HazelcastClient | None = None
 transactions = None  # IMap blocking proxy
@@ -28,13 +25,6 @@ async def lifespan(application: FastAPI):
     )
     transactions = hz_client.get_map("transactions").blocking()
     print(f"[{INSTANCE_ID}] Connected to Hazelcast cluster")
-
-    # Register self with config-server
-    name = re.sub(r"-\d+$", "", INSTANCE_ID)
-    url = f"http://{INSTANCE_ID}:8081"
-    async with httpx.AsyncClient() as client:
-        await client.post(f"{CONFIG_SERVER_URL}/register", json={"name": name, "url": url}, timeout=5.0)
-    print(f"[{INSTANCE_ID}] Registered as '{name}' @ {url}")
 
     yield
     hz_client.shutdown()

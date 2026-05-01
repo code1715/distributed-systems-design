@@ -73,6 +73,8 @@ def run_scenario(name: str, user_id_fn, expected_fn):
             print(f"Client {client_idx} ({user_id_fn(client_idx)}): {ok}/{TRANSACTIONS_PER_CLIENT} OK")
 
     elapsed = time.time() - start
+    print("Waiting for Kafka consumer to drain...")
+    time.sleep(30)
     timing = get_timing()
     accounts = get_accounts()
 

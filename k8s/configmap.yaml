@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: banking-config
+  namespace: banking
+data:
+  HZ_MEMBERS: "hazelcast-0.hazelcast:5701,hazelcast-1.hazelcast:5701,hazelcast-2.hazelcast:5701"
+  KAFKA_BOOTSTRAP: "kafka:9092"
+  KAFKA_TOPIC: "transactions"
